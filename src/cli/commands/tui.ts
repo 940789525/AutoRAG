@@ -7,6 +7,7 @@ import { warmFileeBinary } from "../../convert/index.ts";
 import { buildAgentOptions, resolveConfig, resolveQueryDecompositionModel, resolveTuiAgentModel } from "../config.ts";
 import { openCitationTarget } from "../open-target.ts";
 import { renderError } from "../output.ts";
+import { findProjectRoot } from "../project-root.ts";
 import { checkAutoRAGUpdate, renderAutoRAGUpdateNotice } from "../update-check.ts";
 import { readPackageVersion } from "../version.ts";
 import { resolveWhatsAppExtension } from "../whatsapp-extension.ts";
@@ -54,6 +55,7 @@ async function createTuiAgent(ctx: CommandContext): Promise<AutoRAGAgent> {
 		...(bridged ? { defaultPermissionMode: "full" as const } : {}),
 	});
 	const options: AutoRAGAgentOptions = { ...buildAgentOptions(config) };
+	if (!bridged) options.projectRoot = findProjectRoot(ctx.cwd);
 	// Pi reports its own version/changelog; this notice is AutoRAG's own npm
 	// release check, injected into the same interactive session.
 	options.updateNotice = async () =>

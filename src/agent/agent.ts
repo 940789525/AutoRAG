@@ -622,6 +622,8 @@ export interface AutoRAGAgentOptions {
 	languages?: readonly LanguageTag[];
 	memoryPath?: string;
 	workspacePath?: string;
+	/** Checkout identified by the local caller, used as context for source-code questions. */
+	projectRoot?: string;
 	tools?: AgentTool[];
 	minSync?: Omit<MinSyncVectorMethodOptions, "root">;
 	/** Native local indexing. minSync.embedder remains the shared embedding configuration. */
@@ -1357,7 +1359,10 @@ export class AutoRAGAgent {
 			searchMinSyncTool,
 			searchAllTool,
 			...(!this.telegram && !this.discordRemote
-				? [readLocalEvidenceTool, ...(documentBackend(this.parserOptions) === "docling" ? [readLocalTableTool] : [])]
+				? [
+						readLocalEvidenceTool,
+						...(documentBackend(this.parserOptions) === "docling" ? [readLocalTableTool] : []),
+					]
 				: []),
 			...singleDatasourceTools,
 			loadDatasourceSkillTool,
@@ -1387,6 +1392,7 @@ export class AutoRAGAgent {
 		];
 		this.baseSystemPromptConfig = {
 			toolNames,
+			projectRoot: options.projectRoot,
 			modelId: options.model?.id,
 			datasourceSkills: this.datasourceAgentSkills,
 			jikjiIndexingEnabled: options.jikji !== false,

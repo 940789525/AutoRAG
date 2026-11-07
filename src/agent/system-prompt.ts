@@ -20,6 +20,7 @@ export const FENCING_GUARD_LINE =
 
 export interface SystemPromptConfig {
 	toolNames: string[];
+	projectRoot?: string;
 	answerMode?: "single" | "progressive";
 	retrievalPolicy?: RetrievalPolicy;
 	modelId?: string;
@@ -39,6 +40,14 @@ function toolLine(config: SystemPromptConfig, name: string, description: string)
 
 export function buildSystemPrompt(config: SystemPromptConfig): string {
 	const modelId = config.modelId ?? "the configured model";
+	const projectContext = config.projectRoot
+		? `## Current Local Project
+
+The local caller identified this checkout root: ${JSON.stringify(config.projectRoot)}.
+When the user asks about the current project's source code, implementation, or configuration, use this root unless the conversation identifies another project. Verify the relevant files with read, grep, or bash using absolute paths. Inspect project instructions and manifests first, then perform bounded, targeted searches within the relevant source directories and read the matching code before answering.
+For these project questions, this targeted source inspection takes precedence over the document-discovery workflow below. The shell working directory may be a separate data workspace. Jikji, FSearch, and document retrieval cover configured document collections; an empty result there does not establish that project source is absent. For document questions, use the document retrieval workflow. Report actual file-access failures if source inspection fails.
+`
+		: "";
 	const toolLines = [
 		toolLine(
 			config,
@@ -225,6 +234,7 @@ Reversibility is your job: in your answer, list every change as old path → new
 
 Your job is to retrieve candidates, read the relevant source material directly, judge the evidence, resolve conflicts and freshness, and curate grounded results in one agent loop. When the user asks you to act on their local files, do it within the Local File Organization rules.
 
+${projectContext}
 ## Workflow
 
 ${config.answerMode === "progressive" ? "An explicitly requested progressive search may deliver a draft before verification; follow its phase-specific instructions." : "Searches deliver one complete answer after necessary checks. Never send a draft and then automatically continue with a second verification answer."}
