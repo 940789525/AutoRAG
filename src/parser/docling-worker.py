@@ -3,12 +3,40 @@ import contextlib
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import sys
+import time
 import traceback
 
 MAX_REQUEST = 8192
 MAX_REPLY = 4 * 1024 * 1024
+
+
+def timing_event(**event):
+    """Opt-in local diagnostics; never include document text or model inputs."""
+    target = os.environ.get("AUTORAG_DOCLING_TIMING_LOG")
+    if target:
+        try:
+            with open(target, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"unixTime": time.time(), "pid": os.getpid(), **event}) + "\n")
+        except OSError as error:
+            print(f"Docling timing log: {error}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def timed_stage(filename, phase):
+    start = time.monotonic()
+    timing_event(filename=filename, phase=phase, state="start")
+    try:
+        yield
+    except Exception as error:
+        timing_event(filename=filename, phase=phase, state="error",
+                     durationMs=(time.monotonic() - start) * 1000, error=str(error))
+        raise
+    else:
+        timing_event(filename=filename, phase=phase, state="end",
+                     durationMs=(time.monotonic() - start) * 1000)
 
 
 def verify(models, ocr):
@@ -61,10 +89,14 @@ def converter(models, ocr, timeout):
     })
 
 
-def convert(engine, source):
+def convert(engine, source, filename=None):
     from docling_core.types.doc import TableItem, TextItem
 
     result = engine.convert(source, raises_on_error=False)
+    if os.environ.get("AUTORAG_DOCLING_TIMING_LOG"):
+        timing_event(filename=filename, phase="docling_pipeline", state="result",
+                     status=result.status.value, pages=len(result.pages),
+                     timings={name: item.model_dump(mode="json") for name, item in result.timings.items()})
     diagnostics = [item.model_dump(mode="json") for item in result.errors]
     if result.status.value != "success":
         raise ValueError(f"Docling {result.status.value}: {json.dumps(diagnostics, ensure_ascii=False)}")
@@ -105,9 +137,15 @@ def main(wire):
             if source.parent != stage or source.suffix.lower() != Path(filename).suffix.lower():
                 raise ValueError("Docling input is outside the task staging directory")
             if engine is None:
-                verify(models, ocr)
-                engine = converter(models, ocr, float(sys.argv[4]))
-            reply = {"v": 1, "id": identity, "ok": True, **convert(engine, source)}
+                with timed_stage(filename, "verify_models"):
+                    verify(models, ocr)
+                with timed_stage(filename, "initialize_converter"):
+                    if os.environ.get("AUTORAG_DOCLING_TIMING_LOG"):
+                        from docling.datamodel.settings import settings
+                        settings.debug.profile_pipeline_timings = True
+                    engine = converter(models, ocr, float(sys.argv[4]))
+            with timed_stage(filename, "convert_and_export"):
+                reply = {"v": 1, "id": identity, "ok": True, **convert(engine, source, filename)}
             data = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode() + b"\n"
             if len(data) > MAX_REPLY:
                 raise ValueError("Docling JSON exceeds the 4 MiB reply limit")

@@ -70,3 +70,41 @@ it.skipIf(process.platform === "win32")(
 		}
 	},
 );
+
+it.skipIf(process.platform === "win32")(
+	"passes extended deadlines to the worker without changing the default",
+	async () => {
+		const root = await mkdtemp(join(tmpdir(), "autorag-worker-budget-"));
+		const launcher = join(root, "python");
+		const fixture = join(root, "budget.mjs");
+		await writeFile(launcher, `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`);
+		await chmod(launcher, 0o700);
+		await writeFile(
+			fixture,
+			`
+		import { createInterface } from "node:readline";
+		for await (const line of createInterface({ input: process.stdin })) {
+			const { id } = JSON.parse(line);
+			process.stdout.write(JSON.stringify({ id, v: 1, ok: true,
+				blocks: [{ text: process.argv.at(-1) }], diagnostics: [] }) + "\\n");
+		}
+	`,
+		);
+		vi.stubEnv("AUTORAG_DOCLING_PYTHON", launcher);
+		vi.stubEnv("AUTORAG_DOCLING_MODELS", root);
+		try {
+			for (const [timeoutMs, seconds] of [
+				[120000, 110],
+				[900000, 890],
+				[3600000, 3590],
+				[2000, 1],
+			]) {
+				const parser = new DoclingParser({ ocr: false, languages: ["en"], timeoutMs });
+				const result = await parser.parse({ virtualPath: "/budget.pdf", bytes: new Uint8Array([1]) });
+				expect(result.markdown.trim()).toBe(String(seconds));
+			}
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+);

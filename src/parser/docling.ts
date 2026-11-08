@@ -114,7 +114,9 @@ class DoclingTask {
 		const models = deploymentPath("AUTORAG_DOCLING_MODELS");
 		const worker = workerPath();
 		this.#stage ??= mkdtempSync(join(tmpdir(), "autorag-docling-"));
-		const seconds = Math.max(0.01, Math.min(110, this.#options.timeoutMs / 1000 - 1));
+		// Keep the default 110s budget, but honor longer per-file deadlines with 10s for IPC/cleanup.
+		const deadlineSeconds = this.#options.timeoutMs / 1000;
+		const seconds = Math.max(0.01, Math.min(deadlineSeconds - 1, Math.max(110, deadlineSeconds - 10)));
 		const child = spawn(python, ["-u", worker, models, this.#stage, String(this.#options.ocr), String(seconds)], {
 			detached: process.platform !== "win32",
 			windowsHide: true,
