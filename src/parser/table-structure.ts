@@ -96,7 +96,8 @@ export function serializeDocling(
 	const warnings = list(diagnostics).map((diagnostic) => JSON.stringify(diagnostic));
 	let markdown = "";
 	let section = "";
-	for (const block of list(blocks)) {
+	let tableNumber = 0;
+	blocksLoop: for (const block of list(blocks)) {
 		const item = record(block);
 		if (item.table === undefined) {
 			const text = string(item.text);
@@ -107,24 +108,18 @@ export function serializeDocling(
 			continue;
 		}
 		const table = record(item.table);
+		tableNumber++;
 		const data = record(table.data);
 		const rowCount = integer(data.num_rows, 1, 20_000);
 		const columnCount = integer(data.num_cols, 1, 2_048);
 		if (rowCount * columnCount > 200_000) throw new Error("Docling table grid exceeds 200000 cells");
 		const grid = Array.from({ length: rowCount }, () => Array<number | undefined>(columnCount).fill(undefined));
-		const cells = list(data.table_cells).map((value, index): Cell => {
+		const cells = list(data.table_cells).map((value): Cell => {
 			const cell = record(value);
 			const r0 = integer(cell.start_row_offset_idx, 0, rowCount - 1);
 			const r1 = integer(cell.end_row_offset_idx, r0 + 1, rowCount);
 			const c0 = integer(cell.start_col_offset_idx, 0, columnCount - 1);
 			const c1 = integer(cell.end_col_offset_idx, c0 + 1, columnCount);
-			for (let r = r0; r < r1; r++) {
-				for (let c = c0; c < c1; c++) {
-					if (grid[r][c] !== undefined)
-						throw new Error(`Overlapping Docling cells at row ${r + 1}, column ${c + 1}`);
-					grid[r][c] = index;
-				}
-			}
 			const role =
 				cell.column_header === true
 					? "column-header"
@@ -135,6 +130,22 @@ export function serializeDocling(
 							: undefined;
 			return { text: string(cell.text), r0, r1, c0, c1, ...(role ? { role } : {}) };
 		});
+		for (const [index, { r0, r1, c0, c1 }] of cells.entries()) {
+			for (let r = r0; r < r1; r++) {
+				for (let c = c0; c < c1; c++) {
+					if (grid[r][c] !== undefined) {
+						const pages = list(table.prov)
+							.map((value) => record(value).page_no)
+							.join(", ");
+						warnings.push(
+							`Docling table ${tableNumber} (page ${pages}): Overlapping Docling cells at row ${r + 1}, column ${c + 1}; table skipped`,
+						);
+						continue blocksLoop;
+					}
+					grid[r][c] = index;
+				}
+			}
+		}
 		const present = (r: number) =>
 			[...new Set(grid[r])].flatMap((index) => (index === undefined ? [] : [cells[index]]));
 		const first = present(0);

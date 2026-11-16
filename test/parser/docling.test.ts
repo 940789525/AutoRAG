@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultParserRegistry } from "../../src/parser/defaults.ts";
 import { DoclingParser } from "../../src/parser/docling.ts";
+import { serializeDocling } from "../../src/parser/table-structure.ts";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -108,3 +109,38 @@ it.skipIf(process.platform === "win32")(
 		}
 	},
 );
+
+it("preserves searchable text and valid tables when a Docling table overlaps", () => {
+	const cell = (text: string, c0: number, c1: number) => ({
+		text,
+		start_row_offset_idx: 0,
+		end_row_offset_idx: 1,
+		start_col_offset_idx: c0,
+		end_col_offset_idx: c1,
+	});
+	const table = (title: string, table_cells: ReturnType<typeof cell>[]) => ({
+		table: {
+			title,
+			prov: [{ page_no: 7, bbox: { l: 0, t: 1, r: 1, b: 0, coord_origin: "TOPLEFT" } }],
+			data: { num_rows: 1, num_cols: 5, table_cells },
+		},
+	});
+	const parsed = serializeDocling(
+		[
+			{ text: "Before the table" },
+			table("Ambiguous header", [cell("Text Video", 1, 5), cell("→", 3, 4)]),
+			{ text: "After the table" },
+			table("Valid table", [cell("Value", 0, 1)]),
+		],
+		[],
+		"/DGL.pdf",
+		false,
+	);
+	expect(parsed.markdown).toContain("Before the table");
+	expect(parsed.markdown).toContain("After the table");
+	expect(parsed.markdown).not.toContain("Ambiguous header");
+	expect(parsed.structure.tables.map((entry) => entry.title)).toEqual(["Valid table"]);
+	expect(parsed.structure.quality.warnings).toContain(
+		"Docling table 1 (page 7): Overlapping Docling cells at row 1, column 4; table skipped",
+	);
+});
