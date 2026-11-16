@@ -16,6 +16,13 @@ function prompt(
 }
 
 describe("buildSystemPrompt single-agent contract", () => {
+	it("provides the caller's checkout as a source-reading route alongside document retrieval", () => {
+		const text = buildSystemPrompt({ toolNames: ["bash", "read"], projectRoot: "/checkout" });
+		expect(text).toContain('checkout root: "/checkout"');
+		expect(text).toContain("takes precedence over the document-discovery workflow");
+		expect(text).toContain("For document questions, use the document retrieval workflow");
+		expect(prompt()).not.toContain("## Current Local Project");
+	});
 	it("assigns retrieval, reading, judgment, and curation to one agent", () => {
 		const text = prompt();
 		expect(text).toContain("retrieve candidates");

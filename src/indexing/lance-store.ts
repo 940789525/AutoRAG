@@ -24,6 +24,9 @@ export class LanceIndexStore implements IndexStore {
 	private constructor(table: Table) {
 		this.table = table;
 	}
+	close(): void {
+		this.table.close();
+	}
 	/** Opens only an existing table: no schema creation, maintenance, or embedding runtime. */
 	static async openExisting(directory: string): Promise<LanceIndexStore> {
 		if (!existsSync(join(directory, "chunks.lance")))
@@ -40,6 +43,19 @@ export class LanceIndexStore implements IndexStore {
 			.limit(1)
 			.toArray();
 		return rows[0] as IndexEvidenceChunk | undefined;
+	}
+	async readTableChunks(sourceId: string): Promise<IndexEvidenceChunk[]> {
+		const rows = await this.table
+			.query()
+			.where(`source_id = ${sqlString(sourceId)} AND kind IN ('table','table-row-fragment','table-cell-fragment')`)
+			.select(["id", "source_id", "source_path", "text", "heading", "kind", "start", "end", "tokens"])
+			.limit(4097)
+			.toArray();
+		if (rows.length > 4096) throw new Error("This source exceeds the 4096 indexed table chunk read limit");
+		return rows as IndexEvidenceChunk[];
+	}
+	async sourceChunkCount(sourceId: string): Promise<number> {
+		return this.table.countRows(`source_id = ${sqlString(sourceId)}`);
 	}
 	async hasSource(sourceId: string): Promise<boolean> {
 		return (

@@ -4,10 +4,13 @@ import { join, resolve, sep } from "node:path";
 import { AutoRAGAgent, type AutoRAGRefreshResult, type RefreshMethod } from "../../agent/agent.ts";
 import { removeRefreshProgress } from "../../agent/refresh-progress.ts";
 import { chunkMarkdown } from "../../indexing/chunker.ts";
+import { prepareSourceOperation } from "../../indexing/source-operation.ts";
+import { chunkStructured } from "../../indexing/table-chunker.ts";
 import { loadIndexTokenizer } from "../../indexing/tokenizer.ts";
-import { loadMirrorIndex, type ParsedMirrorEntry, saveMirrorIndex } from "../../mirror/index-store.ts";
+import { loadActiveMirrorIndex, type ParsedMirrorEntry } from "../../mirror/index-store.ts";
 import { PARSED_MIRROR_SUBDIR, refreshReadinessPath } from "../../mirror/paths.ts";
-import { buildAgentOptions, type CliConfig, readRawConfigObject, resolveConfig, writeConfigObject } from "../config.ts";
+import { readStructure } from "../../mirror/structured.ts";
+import { buildAgentOptions, type CliConfig, resolveConfig } from "../config.ts";
 import { createIndexProgress } from "../index-progress.ts";
 import { renderError, renderIndex } from "../output.ts";
 import { parseMethodFlag } from "./refresh.ts";
@@ -52,7 +55,7 @@ export async function runIndex(ctx: CommandContext): Promise<number> {
 	if (sub === "inspect") {
 		try {
 			const source = ctx.positionals[1];
-			const entry = Object.values(loadMirrorIndex(config.workspacePath).entries).find(
+			const entry = Object.values(loadActiveMirrorIndex(config.workspacePath).entries).find(
 				(entry) => entry.virtualPath === source || entry.sourcePath === source,
 			);
 			if (!entry)
@@ -65,14 +68,23 @@ export async function runIndex(ctx: CommandContext): Promise<number> {
 				tokenizerPath: config.localIndex?.tokenizerPath,
 			});
 			const markdown = await readFile(entry.outputPath, "utf8");
+			const structure = await readStructure(config.workspacePath, entry, markdown);
+			const passagePrefix =
+				config.embedding?.profiles[config.embedding.defaultProfile]?.manifest?.passagePrefix ??
+				config.minSync?.embedder?.passagePrefix ??
+				"";
+			const chunks = structure
+				? chunkStructured(markdown, structure, tokenizer, config.localIndex ?? {}, passagePrefix)
+				: chunkMarkdown(markdown, tokenizer, config.localIndex);
 			ctx.stdout(
 				JSON.stringify(
 					{
 						source: entry.sourcePath,
 						virtualPath: entry.virtualPath,
 						tokenizer: tokenizer.fingerprint,
-						chunks: chunkMarkdown(markdown, tokenizer, config.localIndex).map((chunk) => {
-							const embeddingInput = `${config.minSync?.embedder?.passagePrefix ?? ""}${chunk.embeddingText}`;
+						structureSha256: entry.structureSha256,
+						chunks: chunks.map((chunk) => {
+							const embeddingInput = `${passagePrefix}${chunk.embeddingText}`;
 							return {
 								...chunk,
 								embeddingInput,
@@ -278,20 +290,28 @@ async function runIndexRemove(ctx: CommandContext, initial: CliConfig): Promise<
 		}
 	}
 
-	// Persist the exclusion first, so a config write failure aborts before anything is deleted.
-	const excluded = excludeSourcePath(initial, entry.sourcePath);
-	removeMirrorEntry(initial.workspacePath, entry);
-	// MinSync drops staged mirrors it no longer sees; keep that staging area in step with the mirror index.
-
+	let excluded = false;
+	let prepared = false;
 	let rebuilt: AutoRAGRefreshResult;
 	try {
-		// Re-resolve so the refresh runs with the exclusion just persisted.
-		const config = resolveConfig({ flags: ctx.flags, cwd: ctx.cwd });
-		const agent = new AutoRAGAgent(buildAgentOptions(config));
-		rebuilt = await agent.refresh(false, { methods: ["parsed", "minsync"] });
+		const agent = new AutoRAGAgent(buildAgentOptions(initial));
+		rebuilt = await agent.refresh(false, {
+			methods: ["parsed", "minsync"],
+			beforeSync: () => {
+				if (!initial.configPath) throw new Error("No resolved config path");
+				excluded = prepareSourceOperation(
+					"remove",
+					initial.workspacePath,
+					initial.searchPaths,
+					initial.configPath,
+					entry.virtualPath,
+				);
+				prepared = true;
+			},
+		});
 	} catch (error) {
 		ctx.stderr(renderError(error, { json: ctx.json, debug: ctx.debug }));
-		if (!ctx.json) {
+		if (prepared && !ctx.json) {
 			ctx.stderr(
 				`note: the parsed index entry for ${entry.virtualPath} was already removed; run "autorag refresh" to retry the semantic cleanup.`,
 			);
@@ -310,38 +330,10 @@ async function runIndexRemove(ctx: CommandContext, initial: CliConfig): Promise<
 
 /** Find the parsed-mirror entry for a virtual path, an absolute source path, or a cwd-relative path. */
 function findMirroredSource(workspacePath: string, requested: string, cwd: string): ParsedMirrorEntry | undefined {
-	const entries = Object.values(loadMirrorIndex(workspacePath).entries);
+	const entries = Object.values(loadActiveMirrorIndex(workspacePath).entries);
 	const absolute = resolve(cwd, requested);
 	return (
 		entries.find((entry) => entry.virtualPath === requested || entry.sourcePath === requested) ??
 		entries.find((entry) => entry.sourcePath === absolute)
 	);
-}
-
-/** Drop one entry from the parsed-mirror index, including any skip record, and delete its `.md` mirror. */
-function removeMirrorEntry(workspacePath: string, entry: ParsedMirrorEntry): void {
-	const index = loadMirrorIndex(workspacePath);
-	const entries = { ...index.entries };
-	delete entries[entry.virtualPath];
-	const skipped = { ...index.skipped };
-	delete skipped[entry.virtualPath];
-	saveMirrorIndex(workspacePath, { version: 1, entries, skipped });
-	rmSync(entry.outputPath, { force: true });
-}
-
-/**
- * Append the source to the persisted `excludePaths` so the next refresh treats it as
- * deliberately un-indexed instead of re-parsing it. Returns whether the config changed
- * (`false` when the source was already excluded).
- */
-function excludeSourcePath(config: CliConfig, sourcePath: string): boolean {
-	if ((config.excludePaths ?? []).includes(sourcePath)) return false;
-	const configPath = config.configPath;
-	if (configPath === undefined) throw new Error("Cannot persist the exclusion: no config file path was resolved.");
-	const raw = existsSync(configPath) ? readRawConfigObject(configPath) : {};
-	const existing = Array.isArray(raw.excludePaths)
-		? raw.excludePaths.filter((value): value is string => typeof value === "string")
-		: [];
-	writeConfigObject(configPath, { ...raw, excludePaths: [...existing, sourcePath] });
-	return true;
 }
